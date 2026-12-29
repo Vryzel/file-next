@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.4 — 2026-12-29
+
+- Security dependency sweep: the audit tree goes from 106 advisories (6 critical, 37 high) to zero. `next` moves to 15.5.31, the dev toolchain to `vitest` 4.1.12, `vite` 7, `jsdom` 31 and `@vitejs/plugin-react` 5, and `pnpm` overrides pin patched transitives — including `sharp` 0.35.6, whose libvips/libheif/librsvg fixes matter because `next/image` renders user uploads. No runtime API changes.
+
 ## 0.6.3 — 2026-11-08
 
 - PDF preview always fetches the file and shows it as a blob. A direct frame of a remote PDF is what Chrome downloads, or paints as a blank white viewer.
