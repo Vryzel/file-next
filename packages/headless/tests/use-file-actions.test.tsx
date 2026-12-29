@@ -12,9 +12,15 @@
  * The actions are mocked via plain `vi.fn()` callbacks that the
  * consumer would normally wrap around server actions.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, type Mock } from "vitest";
 import { renderHook, act } from "@testing-library/react";
-import { useFileActions } from "@/use-file-actions";
+import {
+  useFileActions,
+  type CopyFileFn,
+  type DeleteFileFn,
+  type MoveFileFn,
+  type RenameFileFn,
+} from "@/use-file-actions";
 import { asTenantId, asUserId } from "@vryzel/file-next";
 import type { FileNode, FileSystemError } from "@vryzel/file-next";
 
@@ -68,10 +74,10 @@ const networkError = new (class extends Error {
 // ---------------------------------------------------------------------------
 
 type Actions = {
-  deleteFile: ReturnType<typeof vi.fn>;
-  moveFile: ReturnType<typeof vi.fn>;
-  copyFile: ReturnType<typeof vi.fn>;
-  renameFile: ReturnType<typeof vi.fn>;
+  deleteFile: Mock<DeleteFileFn>;
+  moveFile: Mock<MoveFileFn>;
+  copyFile: Mock<CopyFileFn>;
+  renameFile: Mock<RenameFileFn>;
 };
 
 /** Helper: pull the n-th argument passed to setFiles (which is a FileNode[]). */
@@ -85,10 +91,10 @@ const renderActions = (overrides: Partial<Actions> = {}) => {
   const files = [...initialFiles];
   const setFiles = vi.fn();
   const actions: Actions = {
-    deleteFile: vi.fn(async () => okResult({ id: "x" })),
-    moveFile: vi.fn(async () => okResult({ id: "x" })),
-    copyFile: vi.fn(async () => okResult({ id: "x" })),
-    renameFile: vi.fn(async () => undefined),
+    deleteFile: vi.fn<DeleteFileFn>(async () => okResult({ id: "x" })),
+    moveFile: vi.fn<MoveFileFn>(async () => okResult({ id: "x" })),
+    copyFile: vi.fn<CopyFileFn>(async () => okResult({ node: makeNode("x") })),
+    renameFile: vi.fn<RenameFileFn>(async () => undefined),
     ...overrides,
   };
   // Destructure the inner `result` so callers can use
@@ -126,7 +132,7 @@ describe("useFileActions — spec headless#3", () => {
 
   it("deleteFile restores the snapshot and surfaces the error on failure", async () => {
     const { result, files, setFiles, actions } = renderActions({
-      deleteFile: vi.fn(async () => errResult(networkError)),
+      deleteFile: vi.fn<DeleteFileFn>(async () => errResult(networkError)),
     });
     await act(async () => {
       await result.current.deleteFile("a");
@@ -143,7 +149,7 @@ describe("useFileActions — spec headless#3", () => {
 
   it("moveFile optimistically relocates the node to a new parent", async () => {
     const { result, setFiles, actions } = renderActions({
-      moveFile: vi.fn(async () => okResult({ id: "a" })),
+      moveFile: vi.fn<MoveFileFn>(async () => okResult({ id: "a" })),
     });
     await act(async () => {
       await result.current.moveFile("a", "folder-2");
@@ -161,7 +167,7 @@ describe("useFileActions — spec headless#3", () => {
 
   it("moveFile rolls back on failure", async () => {
     const { result, files, setFiles, actions } = renderActions({
-      moveFile: vi.fn(async () => errResult(networkError)),
+      moveFile: vi.fn<MoveFileFn>(async () => errResult(networkError)),
     });
     await act(async () => {
       await result.current.moveFile("a", "folder-2");
@@ -179,7 +185,7 @@ describe("useFileActions — spec headless#3", () => {
       s3Key: "tenant/a.txt", // same source
     });
     const { result, setFiles, actions } = renderActions({
-      copyFile: vi.fn(async () => okResult({ node: newNode })),
+      copyFile: vi.fn<CopyFileFn>(async () => okResult({ node: newNode })),
     });
     await act(async () => {
       await result.current.copyFile("a", "folder-2");
@@ -197,7 +203,7 @@ describe("useFileActions — spec headless#3", () => {
 
   it("copyFile rolls back on failure", async () => {
     const { result, files, setFiles } = renderActions({
-      copyFile: vi.fn(async () => errResult(networkError)),
+      copyFile: vi.fn<CopyFileFn>(async () => errResult(networkError)),
     });
     await act(async () => {
       await result.current.copyFile("a", "folder-2");
@@ -226,7 +232,7 @@ describe("useFileActions — spec headless#3", () => {
 
   it("renameFile restores the snapshot on failure", async () => {
     const { result, files, setFiles } = renderActions({
-      renameFile: vi.fn(async () => Promise.reject(networkError)),
+      renameFile: vi.fn<RenameFileFn>(async () => Promise.reject(networkError)),
     });
     await act(async () => {
       await result.current.renameFile("a", "renamed.txt");
@@ -240,7 +246,7 @@ describe("useFileActions — spec headless#3", () => {
   it("isPending flips to true during the action and back to false after", async () => {
     let resolveDelete: (value: { ok: true; value: { id: string } }) => void = () => {};
     const { result } = renderActions({
-      deleteFile: vi.fn(
+      deleteFile: vi.fn<DeleteFileFn>(
         () =>
           new Promise<{ ok: true; value: { id: string } }>((resolve) => {
             resolveDelete = resolve;
