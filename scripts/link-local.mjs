@@ -3,8 +3,8 @@
 // default) so local changes can be tested there.
 //   node scripts/link-local.mjs [unlink] [sandboxPath]
 import { execSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, readlinkSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -60,35 +60,95 @@ if (patched.length > 0) {
   process.exit(1);
 }
 
-const isLinked = () =>
-  pkgs.every(p => {
-    try {
-      const entry = join(target, 'node_modules', p.name);
-      return resolve(dirname(entry), readlinkSync(entry)).startsWith(root);
-    } catch {
-      return false;
-    }
-  });
+// `pnpm link` writes `link:` overrides. Those symlinks resolve peers from
+// this repo (React 18), not from the app (React 19). `file:` installs the
+// local package into the app graph, so peers come from the app.
+const stateFile = join(target, 'node_modules', '.file-next-link.json');
+const fileSpec = pkg => {
+  const rel = relative(target, pkg.dir).split(sep).join('/');
+  return `file:${rel.startsWith('.') ? rel : `./${rel}`}`;
+};
 
-try {
-  if (unlink) {
-    run(`pnpm unlink ${pkgs.map(p => p.name).join(' ')}`, target);
-  } else {
-    // The sandbox resolves these packages through dist/, so build first.
-    run('pnpm -r --filter "./packages/*" build', root);
-    run(`pnpm link ${pkgs.map(p => p.dir).join(' ')}`, target);
+const readState = () =>
+  existsSync(stateFile) ? readJson(stateFile) : {};
+
+const writeSpecs = specs => {
+  const pkgPath = join(target, 'package.json');
+  let text = readFileSync(pkgPath, 'utf8');
+  for (const [name, spec] of Object.entries(specs)) {
+    const re = new RegExp(`("${name.replaceAll('/', '\\/')}":\\s*")([^"]+)(")`);
+    if (!re.test(text)) {
+      throw new Error(`Could not find ${name} in ${pkgPath}`);
+    }
+    text = text.replace(re, `$1${spec}$3`);
   }
-} catch (err) {
-  // pnpm exits 1 when the sandbox has unapproved build scripts (better-sqlite3),
-  // yet still writes the links — trust the resulting symlinks over the code.
-  if (isLinked() !== !unlink) throw err;
-  console.warn(
-    'pnpm reported an error, but the links ended up correct (unapproved build scripts in the sandbox?)'
-  );
+  writeFileSync(pkgPath, text);
+};
+
+const stripOurOverrides = names => {
+  const yamlPath = join(target, 'pnpm-workspace.yaml');
+  if (!existsSync(yamlPath)) return;
+  const namesSet = new Set(names);
+  const lines = readFileSync(yamlPath, 'utf8').split('\n');
+  const out = [];
+  let inOverrides = false;
+  let kept = false;
+  for (const line of lines) {
+    if (/^overrides:/.test(line)) {
+      inOverrides = true;
+      kept = false;
+      out.push(line);
+      continue;
+    }
+    if (!inOverrides) {
+      out.push(line);
+      continue;
+    }
+    if (line.trim() !== '' && /^\S/.test(line)) {
+      inOverrides = false;
+      if (!kept) out.pop();
+      out.push(line);
+      continue;
+    }
+    const key = line.match(/['"]([^'"]+)['"]/)?.[1];
+    if (key && namesSet.has(key)) continue;
+    if (line.trim() === '') continue;
+    kept = true;
+    out.push(line);
+  }
+  if (inOverrides && !kept && out.at(-1)?.startsWith('overrides:')) out.pop();
+  writeFileSync(yamlPath, `${out.join('\n').replace(/\n+$/, '')}\n`);
+};
+
+if (unlink) {
+  const saved = readState();
+  if (Object.keys(saved).length === 0) {
+    console.error(`No saved specifiers in ${stateFile}. Refusing to guess versions.`);
+    process.exit(1);
+  }
+  writeSpecs(saved);
+  stripOurOverrides(pkgs.map(p => p.name));
+  run('pnpm install', target);
+} else {
+  const saved = readState();
+  const next = {};
+  for (const pkg of pkgs) {
+    const current = deps[pkg.name];
+    if (current && !String(current).startsWith('file:') && !saved[pkg.name]) {
+      saved[pkg.name] = current;
+    }
+    next[pkg.name] = fileSpec(pkg);
+  }
+  mkdirSync(dirname(stateFile), { recursive: true });
+  writeFileSync(stateFile, `${JSON.stringify(saved, null, 2)}\n`);
+  writeSpecs(next);
+  stripOurOverrides(pkgs.map(p => p.name));
+  run('pnpm -r --filter "./packages/*" build', root);
+  run('pnpm install', target);
 }
 
 console.log(
   unlink
     ? `Restored published packages in ${target}`
-    : `Linked ${pkgs.map(p => p.name).join(', ')} into ${target}\nRebuild while editing: pnpm --filter "./packages/*" dev`
+    : `Linked ${pkgs.map(p => p.name).join(', ')} into ${target}\nRebuild while editing: pnpm --filter "./packages/*" build`
 );
